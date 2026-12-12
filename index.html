@@ -215,11 +215,26 @@ function renderPreview(){els.video.classList.add('hidden');els.previewImage.clas
   els.placeholder.classList.remove('hidden')
 }
 function renderAll(){renderModes();renderTabs();renderButtons();renderSelected();renderFilterBar();renderPreview()}
-async function startVideoCamera(){setMessage(''); if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){setMessage('このブラウザではカメラに対応していません。写真を選ぶを使ってください。','error');return} try{stopVideoCamera(); const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false}); state.stream=s; els.video.srcObject=s; els.video.classList.remove('hidden'); await els.video.play().catch(()=>{}); renderPreview(); }catch(e){setMessage('カメラが使えないため、写真を選んで試せます。','error')}}
-function stopVideoCamera(){if(state.stream){state.stream.getTracks().forEach(t=>t.stop());state.stream=null;els.video.srcObject=null}}
+let cameraEpoch=0,cameraPending=false;
+async function startVideoCamera(){
+ if(cameraPending||state.stream||document.hidden||state.mode!=='capture')return;
+ if(!navigator.mediaDevices?.getUserMedia){setMessage('カメラに対応していません。写真を選んでください。','error');return;}
+ const epoch=++cameraEpoch;cameraPending=true;let stream;
+ const current=()=>epoch===cameraEpoch&&!document.hidden&&state.mode==='capture';
+ try{
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+  if(!current()){stream.getTracks().forEach(t=>t.stop());return;}
+  state.stream=stream;els.video.srcObject=stream;
+  await els.video.play();
+  if(!current()){stream.getTracks().forEach(t=>t.stop());return;}
+  renderPreview();
+ }catch(e){if(current()){stopVideoCamera();renderPreview();setMessage('カメラが使えないため、写真を選んで試せます。','error');}else if(stream)stream.getTracks().forEach(t=>t.stop());}
+ finally{if(epoch===cameraEpoch)cameraPending=false;}
+}
+function stopVideoCamera(){++cameraEpoch;cameraPending=false;for(const t of state.stream?.getTracks()||[])t.stop();state.stream=null;els.video.srcObject=null;}
 function openCamera(){ if(window.innerWidth<800){ els.cameraInput.click(); } else { if(state.mode!=='capture'){state.mode='capture'; renderAll();} startVideoCamera(); setMessage('PCではライブ映像が出たら、もう一度「カメラで撮る」を押すと撮影します。'); if(state.stream&&els.video.videoWidth){ captureFromVideo(); } } }
 function captureFromVideo(){ if(!els.video.videoWidth){setMessage('カメラの準備ができたら、もう一度押してください。'); return;} const c=document.createElement('canvas'); c.width=els.video.videoWidth; c.height=els.video.videoHeight; const ctx=c.getContext('2d'); ctx.drawImage(els.video,0,0,c.width,c.height); state.capturedImage=c.toDataURL('image/jpeg',.92); stopVideoCamera(); state.mode='decorate'; state.activeTab='text'; renderAll(); }
-function readImageFile(file){ const fr=new FileReader(); fr.onload=()=>{state.capturedImage=String(fr.result||''); state.mode='decorate'; state.activeTab='text'; stopVideoCamera(); renderAll();}; fr.readAsDataURL(file); }
+function readImageFile(file){ stopVideoCamera(); const fr=new FileReader(); fr.onload=()=>{state.capturedImage=String(fr.result||''); state.mode='decorate'; state.activeTab='text'; stopVideoCamera(); renderAll();}; fr.readAsDataURL(file); }
 function addText(){ if(!state.capturedImage){setMessage('先に写真を入れてください。','error'); return;} const value=els.textDraft.value.trim(); if(!value){setMessage('文字を入力してください。','error'); return;} const item={id:uid(),kind:'text',x:.5,y:.78,size:Number(els.textSize.value),color:state.selectedColor,motion:els.textMotion.value,value}; state.overlays.push(item); state.selectedId=item.id; state.activeTab='selected'; renderAll(); setMessage('文字を追加しました。'); }
 function addSticker(){ if(!state.capturedImage){setMessage('先に写真を入れてください。','error'); return;} const item={id:uid(),kind:'sticker',x:.78,y:.2,size:Number(els.stickerSize.value),motion:els.stickerMotion.value,value:state.selectedSticker}; state.overlays.push(item); state.selectedId=item.id; state.activeTab='selected'; renderAll(); setMessage('スタンプを追加しました。'); }
 function deleteSelected(){ if(!state.selectedId)return; state.overlays=state.overlays.filter(x=>x.id!==state.selectedId); state.selectedId=null; renderAll(); }
@@ -227,17 +242,24 @@ function resetAll(){ stopVideoCamera(); state.mode='capture'; state.capturedImag
 async function saveImage(){ const scene=buildScene(); if(!scene)return; const img=await new Promise((res,rej)=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=rej; i.src=scene.imageDataUrl; }); const c=document.createElement('canvas'); c.width=img.naturalWidth||1080; c.height=img.naturalHeight||1440; const ctx=c.getContext('2d'); const scale=c.width/320; ctx.filter=(FILTERS.find(f=>f.id===scene.filter)||FILTERS[0]).css; ctx.drawImage(img,0,0,c.width,c.height); ctx.filter='none'; ctx.textAlign='center'; ctx.textBaseline='middle'; for(const item of scene.overlays){ const x=item.x*c.width, y=item.y*c.height, size=item.size*scale; if(item.kind==='text'){ ctx.save(); ctx.font=`700 ${size}px Arial,sans-serif`; ctx.fillStyle=item.color; ctx.shadowColor='rgba(255,255,255,.72)'; ctx.shadowBlur=Math.max(2,size*.08); ctx.fillText(item.value,x,y); ctx.restore(); } else { ctx.save(); ctx.font=`${size}px Arial,sans-serif`; ctx.fillText(item.value,x,y); ctx.restore(); } } const a=document.createElement('a'); a.href=c.toDataURL('image/png'); a.download=imageFileName(); a.click(); setMessage(`画像を保存しました: ${a.download}`); }
 async function saveData(){ const scene=await buildTransferScene(); if(!scene)return; const filename=dataFileName(); const payload=JSON.stringify(scene,null,2); const fileBlob=new Blob([payload],{type:'text/plain;charset=utf-8'}); downloadBlob(fileBlob,filename); setMessage(`共有データを保存しました: ${filename}`); }
 async function shareData(){ const scene=await buildTransferScene(); if(!scene)return; const filename=dataFileName(); const payload=JSON.stringify(scene,null,2); const file=new File([payload],filename,{type:'text/plain'}); try{ const canShareFiles=!!(navigator.canShare && navigator.canShare({files:[file]})); if(canShareFiles){ await navigator.share({title:scene.title,text:'このアプリで開ける共有データです',files:[file]}); setMessage('共有画面を開きました。'); return; } } catch(e){ console.error('shareData failed', e); const name=e&&e.name?e.name:''; if(name==='AbortError'){ setMessage('共有を閉じました。'); return; } } try{ downloadBlob(new Blob([payload],{type:'text/plain;charset=utf-8'}),filename); setMessage('直接共有できなかったため、送信用ファイルを保存しました。保存先から .txt ファイルを送ってください。','error'); }catch(e2){ console.error('shareData fallback failed', e2); setMessage('直接共有できませんでした。「共有データを保存」で .txt ファイルを保存して送ってください。','error'); } }
-function openData(file){ const fr=new FileReader(); fr.onload=()=>{ try{ const data=JSON.parse(String(fr.result||'')); if(!data.imageDataUrl||!Array.isArray(data.overlays)) throw new Error('bad'); state.openScene=data; state.mode='open'; renderAll(); setMessage('受け取った共有データを開きました。'); }catch(e){ setMessage('共有データを読み込めませんでした。','error'); } }; fr.readAsText(file); }
+function validateSharedScene(data){
+ if(!data||typeof data!=='object'||typeof data.imageDataUrl!=='string'||data.imageDataUrl.length>24*1024*1024||!/^data:image\/(?:jpeg|png|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(data.imageDataUrl)||!Array.isArray(data.overlays)||data.overlays.length>1000)throw Error('Invalid shared data');
+ for(const item of data.overlays){
+  if(!item||!['text','sticker'].includes(item.kind)||typeof item.value!=='string'||item.value.length>10000||![item.x,item.y,item.size].every(Number.isFinite)||item.x<0||item.x>1||item.y<0||item.y>1||item.size<0||item.size>200)throw Error('Invalid decoration');
+ }
+ return data;
+}
+function openData(file){ stopVideoCamera(); if(file.size>32*1024*1024){setMessage('共有データが大きすぎます。','error');return;} const fr=new FileReader(); fr.onload=()=>{ try{ const data=JSON.parse(String(fr.result||'')); state.openScene=validateSharedScene(data); state.mode='open'; renderAll(); setMessage('受け取った共有データを開きました。'); }catch(e){ setMessage('共有データを読み込めませんでした。','error'); } }; fr.readAsText(file); }
 function initScratch(){ if(!state.openScene)return; const canvas=els.scratchCanvas, rect=canvas.getBoundingClientRect(), dpr=window.devicePixelRatio||1; canvas.width=Math.max(1,Math.round(rect.width*dpr)); canvas.height=Math.max(1,Math.round(rect.height*dpr)); const ctx=canvas.getContext('2d'); ctx.setTransform(1,0,0,1,0,0); ctx.scale(dpr,dpr); ctx.clearRect(0,0,rect.width,rect.height); ctx.fillStyle='#C8C3BC'; ctx.fillRect(0,0,rect.width,rect.height); ctx.fillStyle='rgba(255,255,255,.16)'; for(let i=0;i<7;i++){ctx.beginPath();ctx.arc((rect.width/8)*(i+1),rect.height*.2,rect.width*.08,0,Math.PI*2);ctx.fill();}}
 function scratchAt(x,y){ const rect=els.scratchCanvas.getBoundingClientRect(); const ctx=els.scratchCanvas.getContext('2d'); ctx.save(); ctx.globalCompositeOperation='destination-out'; ctx.beginPath(); ctx.arc(x-rect.left,y-rect.top,Math.max(28,rect.width*.06),0,Math.PI*2); ctx.fill(); ctx.restore(); }
 function rerenderMainColors(){ renderColorChips(els.colorChips,state.selectedColor,(c)=>{state.selectedColor=c; rerenderMainColors();}); }
 rerenderMainColors(); renderStickerChips(); renderFilterBar();
-els.modeBtns.forEach(b=>b.addEventListener('click',()=>{ state.mode=b.dataset.mode; if(state.mode==='capture'&&!state.capturedImage) startVideoCamera(); renderAll(); }));
+els.modeBtns.forEach(b=>b.addEventListener('click',()=>{ state.mode=b.dataset.mode; if(state.mode!=='capture')stopVideoCamera(); renderAll(); }));
 els.tabBtns.forEach(b=>b.addEventListener('click',()=>{ state.activeTab=b.dataset.tab; renderTabs(); }));
 els.filterPrevBtn.addEventListener('click',()=>stepFilter(-1));
 els.filterNextBtn.addEventListener('click',()=>stepFilter(1));
 els.cameraBtn.addEventListener('click',()=>{ if(window.innerWidth<800){ els.cameraInput.click(); } else { if(state.stream&&els.video.videoWidth) captureFromVideo(); else startVideoCamera(); }});
-els.pickBtn.addEventListener('click',()=>els.imageInput.click()); els.openDataBtn.addEventListener('click',()=>els.dataInput.click()); els.saveImageBtn.addEventListener('click',saveImage); els.saveDataBtn.addEventListener('click',saveData); els.shareDataBtn.addEventListener('click',shareData); els.resetBtn.addEventListener('click',resetAll); els.addTextBtn.addEventListener('click',addText); els.addStickerBtn.addEventListener('click',addSticker); els.deleteSelectedBtn.addEventListener('click',deleteSelected); els.resetScratchBtn.addEventListener('click',initScratch);
+els.pickBtn.addEventListener('click',()=>{stopVideoCamera();renderPreview();els.imageInput.click();}); els.openDataBtn.addEventListener('click',()=>{stopVideoCamera();renderPreview();els.dataInput.click();}); els.saveImageBtn.addEventListener('click',saveImage); els.saveDataBtn.addEventListener('click',saveData); els.shareDataBtn.addEventListener('click',shareData); els.resetBtn.addEventListener('click',resetAll); els.addTextBtn.addEventListener('click',addText); els.addStickerBtn.addEventListener('click',addSticker); els.deleteSelectedBtn.addEventListener('click',deleteSelected); els.resetScratchBtn.addEventListener('click',initScratch);
 els.cameraInput.addEventListener('change',e=>{ const f=e.target.files&&e.target.files[0]; if(f) readImageFile(f); e.target.value=''; });
 els.imageInput.addEventListener('change',e=>{ const f=e.target.files&&e.target.files[0]; if(f) readImageFile(f); e.target.value=''; });
 els.dataInput.addEventListener('change',e=>{ const f=e.target.files&&e.target.files[0]; if(f) openData(f); e.target.value=''; });
@@ -248,8 +270,10 @@ window.addEventListener('pointermove',e=>{ if(!state.drag)return; const item=sta
 window.addEventListener('pointerup',()=>{ state.drag=null; });
 els.scratchCanvas.addEventListener('pointerdown',e=>scratchAt(e.clientX,e.clientY)); els.scratchCanvas.addEventListener('pointermove',e=>{ if(e.buttons!==1) return; scratchAt(e.clientX,e.clientY); });
 window.addEventListener('resize',()=>{ if(state.mode==='open'&&state.openScene) initScratch(); });
-if('serviceWorker' in navigator){ window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js?v=17').catch(()=>{})); }
-renderAll(); startVideoCamera();
+document.addEventListener('visibilitychange',()=>{if(document.hidden){stopVideoCamera();renderPreview();}});
+window.addEventListener('pagehide',stopVideoCamera);
+if('serviceWorker' in navigator){ window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js?v=17-security1').catch(()=>{})); }
+renderAll();
 })();
 </script>
 </body>
